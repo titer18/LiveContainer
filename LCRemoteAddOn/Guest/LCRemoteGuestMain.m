@@ -22,6 +22,7 @@ extern void LCGuestSidecarStart(void);
 @interface NSUserDefaults (LCRemoteLC)
 + (NSDictionary *)guestAppInfo;
 + (BOOL)isLiveProcess;
++ (NSString *)lcAppGroupPath;
 @end
 
 static BOOL LCRemoteIsGuestProcess(void) {
@@ -37,13 +38,12 @@ static BOOL LCRemoteIsGuestProcess(void) {
 }
 
 static NSURL *LCRemoteGroupURL(void) {
-    // Same order as LCGroupURL() in LCGuestSidecar.m.
-    NSArray<NSString *> *ids = @[@"group.com.kdt.livecontainer",
-                                 @"group.com.SideStore.SideStore",
-                                 @"group.com.rileytestut.AltStore"];
-    for (NSString *gid in ids) {
-        NSURL *u = [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:gid];
-        if (u) return u;
+    // Guest (LiveProcess) process: containerURLForSecurityApplicationGroupIdentifier is hooked by
+    // LiveContainer to a per-app redirect dir (.../Data/AppGroup/<group id>), so use the real
+    // app-group path LiveContainer passed to the guest (same as NSUserDefaults.lcAppGroupPath).
+    if ([NSUserDefaults respondsToSelector:@selector(lcAppGroupPath)]) {
+        NSString *real = [NSUserDefaults lcAppGroupPath];
+        if (real.length) return [NSURL fileURLWithPath:real isDirectory:YES];
     }
     return nil;
 }
@@ -59,7 +59,7 @@ static void LCRemoteRedirectGuestLogs(void) {
 
         NSDictionary *info = [NSUserDefaults guestAppInfo];
         NSString *raw = [info[@"relativeBundlePath"] isKindOfClass:NSString.class] ? info[@"relativeBundlePath"] : nil;
-        if (raw.length == 0) raw = [info[@"bundleIdentifier"] isKindOfClass:NSString.class] ? info[@"bundleIdentifier"] : nil;
+        if (raw.length == 0) raw = [info[@"LCDataUUID"] isKindOfClass:NSString.class] ? info[@"LCDataUUID"] : nil;
         if (raw.length == 0) raw = @"unknown";
         NSCharacterSet *bad = [[NSCharacterSet alphanumericCharacterSet] invertedSet];
         NSString *safe = [[raw componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@"_"];

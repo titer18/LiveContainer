@@ -93,7 +93,18 @@ static UIApplication *LCApp(void) {
     return app;
 }
 
+@interface NSUserDefaults (LCRemoteSidecarGroup)
++ (NSString *)lcAppGroupPath;
+@end
+
 static NSURL *LCGroupURL(void) {
+    // Guest (LiveProcess) process: containerURLForSecurityApplicationGroupIdentifier is hooked by
+    // LiveContainer to a per-app redirected AppGroup dir, so prefer the real app-group path that
+    // LiveContainer handed to the guest. Fall back to the container probe in the host process.
+    if ([NSUserDefaults respondsToSelector:@selector(lcAppGroupPath)]) {
+        NSString *real = [NSUserDefaults lcAppGroupPath];
+        if (real.length) return [NSURL fileURLWithPath:real isDirectory:YES];
+    }
     NSArray<NSString *> *ids = @[@"group.com.kdt.livecontainer",
                                  @"group.com.SideStore.SideStore",
                                  @"group.com.rileytestut.AltStore"];

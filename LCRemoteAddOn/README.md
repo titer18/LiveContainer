@@ -49,8 +49,13 @@
 - **卸载** `keepData=false` 只删数据容器目录，不再删 Keychain 条目（`LCUtils.removeAppKeychain` 同因不可用）。
 - **guest 日志文件名**用 `guestAppInfo` 的 `relativeBundlePath`（拿不到 `selected`），目录与格式不变：
   `<appGroup>/LiveContainer/RemoteControl/guest-logs/<safe>_<pid>.log`。
-- **guest sidecar**：`LCGuestSidecar.m` 原样编译进 `LCRemoteGuest.dylib`，由 dylib 构造函数在 LiveProcess 进程里调
-  `LCGuestSidecarStart()`（原版是在 `LiveProcess/main.m` 里调用）；监听 127.0.0.1:8850 与 host 代理协议完全不变。
+- **guest sidecar**：`LCGuestSidecar.m` 基本原样编译进 `LCRemoteGuest.dylib`，由 dylib 构造函数在 LiveProcess 进程里调
+  `LCGuestSidecarStart()`（原版是在 `LiveProcess/main.m` 里调用）；监听 127.0.0.1:8850 与 host 代理协议不变。
+  **实测发现**：在 guest 进程里 `containerURLForSecurityApplicationGroupIdentifier:` 被 LiveContainer hook 到了
+  假 AppGroup 目录（`…/LiveContainer/Data/AppGroup/<gid>`），拿不到真实 app group。因此 guest 里读写
+  `guest-sidecar-token` 与写 `guest-logs/<app>_<pid>.log` 改用 LiveContainer 传给 guest 的真实路径
+  `NSUserDefaults.lcAppGroupPath`（`LCGuestSidecar.m` 的 `LCGroupURL()` 与 `LCRemoteGuestMain.m` 的
+  `LCRemoteGroupURL()` 都已改）。日志文件名用 `guestAppInfo[@"relativeBundlePath"] ?: guestAppInfo[@"LCDataUUID"]`。
 
 ## 源码结构
 
@@ -85,9 +90,22 @@ LCRemoteAddOn/
 
 本机验证环境：Xcode 15.4 / Swift 5.10 / iPhoneOS 17.5 SDK → 两个 dylib 编译、链接、`codesign --verify --strict` 通过。
 
-## 验证状态
+## 验证状态（真机 iPhone-79 / iOS 17.0.2 / Dopamine，2026-12-29）
 
-- [x] 本机编译链接通过；undefined 符号仅引用宿主已导出的类/函数
-  （`LCAppInfo` `LCUtils` `LCSharedUtils` `LCUITweakHelper` `AppSceneViewController` `DecoratedAppSceneViewController` `extract` 等）。
-- [ ] 真机加载 / 8848 / 8850 端到端测试：**未做**（写这份时 10.0.0.33:22 不可达）。
-  Add-On 路线需要装带 AddOn 的 LC（nightly 20261227+），这台设备当前是 fork 3.8.14 自编译版。
+网关注释：设备原装的是 fork 3.8.14（无 AddOn），已用 upstream nightly **3.8.18-Release (main/527ea7e)** 覆盖安装
+（`appinst`，bundle id 不变；数据容器内容保留，容器 UUID 由 `1825E971…` 变为 `5CF1AB3F…`）。
+新构建下 `LCSharedUtils.appGroupID()` = `group.com.SideStore.SideStore`，旧的 `Library/Preferences/Unknown.plist`
+（旧 LCRemoteToken/LCRemoteEnabled）不再被读取，插件会在新 suite 从默认值开始（enabled=false，首次打开设置页生成新 token）。
+
+实测通过：
+
+- [x] 两个 dylib 被 TweakLoader 加载：`Loaded tweak LCRemoteGuest.dylib` / `Loaded tweak LCRemoteAddOn.dylib`
+- [x] 设置 → 插件管理 → 外部插件 出现 `LCRemoteAddOn.dylib`；点进去是 Remote Control 设置页（SwiftUI 页面正常渲染、可操作）
+- [x] 设置页打开 “Enable HTTP server” → Status 变 `Running on :8848`；重启 LiveContainer 后自动恢复监听（enabled 持久化）
+- [x] `GET /api/v1/health`（无鉴权）、`401`（无 token）、`/config` `/apps` `/apps/{id}` `/logs` `/self` `/tweaks` `/windows` `/screenshot` 正常
+- [x] `POST /api/v1/apps/open {"bundleId":"com.hz.lcxhsbridge.console"}` → `guestReady:true`，窗口出现在 `/api/v1/windows`
+- [x] guest sidecar（由 global tweak 里的 `LCRemoteGuest.dylib` 在 LiveProcess 进程启动）：`/api/v1/guest/info`、
+  `/api/v1/guest/ui/tree`（96-97 个元素）、`/api/v1/guest/screenshot`（600x900 JPEG）正常
+- [x] guest stdout/stderr 重定向到 `…/LiveContainer/RemoteControl/guest-logs/<container>_<pid>.log`，`/api/v1/logs/guest` 可列/可增量读
+- [x] `POST /api/v1/windows/{id}/scale|maximize|close` 生效，close 后 guest pid 退出、windows 清空
+- [ ] 未测：IPA 安装/卸载、`/api/v1/tweaks/sign`（已知不可用）、keep-alive 切模式、host `/api/v1/ui/*` 点击（只验证了 `/ui/tree`）

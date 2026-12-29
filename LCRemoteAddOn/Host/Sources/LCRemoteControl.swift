@@ -28,6 +28,7 @@ final class LCRemoteControl {
             try start()
         } catch {
             lastError = error.localizedDescription
+            NSLog("[LCRemoteAddOn] server start failed: %@", error.localizedDescription)
             LCRemoteLogStore.shared.append("start failed: \(error.localizedDescription)", src: "api")
         }
     }
@@ -46,6 +47,7 @@ final class LCRemoteControl {
         try srv.start(port: LCRemoteConfig.port)
         server = srv
         lastError = nil
+        NSLog("[LCRemoteAddOn] server listening on :%d", Int(LCRemoteConfig.port))
         // Restore keep-alive (silent audio / screen awake) per settings once the server is up.
         LCRemoteKeepAlive.shared.restore()
         LCRemoteLogStore.shared.append("remote control started on :\(LCRemoteConfig.port)", src: "api")
