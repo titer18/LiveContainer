@@ -43,6 +43,10 @@
 - **启动 app**：`POST /api/v1/apps/{id}/launch`、`/apps/open` 支持 multitask（`LCUtils.launchMultitaskGuestApp`）
   和普通模式（`LCSharedUtils.launchToGuestAppWithClassicMode:`）；不含原版 `runApp` 的 UI 专属逻辑
   （把已有 multitask 窗口提到前台、共享 app 转给另一个 LC scheme、`isJITNeeded` app 的 JIT 启动流程）。
+- **Tweak zip / framework 上传（修正原分支 bug）**：原分支 `importTweak` 解压 `.zip` 后把内部的 `.dylib`/`.framework`
+  移动成了 `上传名.zip`（如 `Foo.zip`），`list()` 因此识别不了（isTweak/isFramework 均为 false）。本插件改为按 zip
+  内的真实名字落盘（`Foo.dylib` / `Bar.framework`）；也支持 `filename=Bar.framework` 的 zip 体上传（`?filename=` 覆盖）。
+  实测 `.zip`(dylib) → `LCZipTweak.dylib` isTweak=true；`.zip`(framework) → `LCZipFW.framework` isFramework=true，可正常改名启停。
 - **Tweak 重签**：已实现。`POST /api/v1/tweaks/sign` 复刻 `LCUtils.signTweaks` 的流程：遍历目录里的
   `.dylib`/`.framework`，`force=false` 时先用 `LCRemoteCheckCodeSignature`（`Host/LCRemoteSignSupport.m`，
   `fcntl F_ADDFILESIGS_RETURN/F_CHECK_LV`，同 `LCMachOUtils.checkCodeSignature`）跳过已有效签名的文件，
@@ -113,6 +117,14 @@ LCRemoteAddOn/
 - [x] guest stdout/stderr 重定向到 `…/LiveContainer/RemoteControl/guest-logs/<container>_<pid>.log`，`/api/v1/logs/guest` 可列/可增量读
 - [x] `POST /api/v1/windows/{id}/scale|maximize|close` 生效，close 后 guest pid 退出、windows 清空
 - [x] tweak 管理：新建文件夹 `POST /api/v1/tweakfolders`、`POST /api/v1/tweaks` 上传 dylib、列表、PATCH 启/停用（改名 `.disabled`）、DELETE、删目录
+- [x] `POST /api/v1/apps?replace=0` 同 bundleId 并存：连续两次上传测试 IPA → `com.hz.lcremote.selftest.app` 与
+  `com.hz.lcremote.selftest_820235297.app` 两份，`/api/v1/apps` count 4（列出 2 份同 bundleId，containers 均空）；
+  `GET /api/v1/apps/{id}` / `POST /api/v1/apps/open` 按 bundleId 命中的是扫描缓存里的那份（本次 `.app` 主名）→ 启动成功 pid 2432，
+  只给该份建容器 `D22F2FEC…`；`DELETE` 一次删掉它（含容器），再 `DELETE` 一次删掉时间戳那份；两次后 apps 回到 2。
+  局限：API 以 bundleId 定位时**无法指定哪一份副本**（与 scan/缓存顺序有关；原版 `.first` 也是同样不确定）。
+- [x] `.zip` / `.framework` 形式 tweak 上传：修 bug 后（见上）`.zip`(dylib) → `LCZipTweak.dylib` isTweak=true；
+  `.zip`(framework) → `LCZipFW.framework` isFramework=true；zip 体 + `?filename=LCZipFW.framework` 也识别为 framework；
+  framework 的 PATCH 启停（`.disabled` 改名）正常；测试目录已清理
 - [x] `POST /api/v1/tweaks/sign`（含 `force=1&folder=global`）：无证书 → `signed:false, changedCount:0, error:"no certificate configured..."`（no-op，与 LC 一致）
 - [x] `POST /api/v1/apps`（multipart 上传自建 6 KB 测试 IPA `com.hz.lcremote.selftest`）→ 201；`/api/v1/apps` 3 个；
   `GET /api/v1/apps/{id}` 正常；`PATCH` classicMode/isJITNeeded/isLocked/tweakFolder 写入并回读一致，再改回

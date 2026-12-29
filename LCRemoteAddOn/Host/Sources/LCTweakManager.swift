@@ -118,37 +118,51 @@ enum LCTweakManager {
 
     // MARK: - Import
 
-    /// Moves the uploaded file into the tweak folder, fixes its rpath and tries to re-sign it right away.
+    private static func isZipFile(_ url: URL) -> Bool {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        return (try? fh.read(upToCount: 4)) == Data([0x50, 0x4B, 0x03, 0x04])
+    }
+
+    /// Moves the uploaded file into the tweak folder.
+    /// A `.zip` (or a zip body uploaded with filename `*.framework`) is unpacked to a temp dir and its
+    /// inner `.dylib` / `.framework` is installed under its OWN name (e.g. `Foo.framework`, not `Foo.zip`;
+    /// the original branch kept the .zip name, so TweakLoader/list() never recognised the result).
     @discardableResult
     static func importTweak(from source: URL, folder: String?, filename: String? = nil,
                             sign: Bool = true) async throws -> LCTweakSummary {
         let base = try folderURL(folder)
         let fm = FileManager.default
-        let name = filename ?? source.lastPathComponent
+        var name = filename ?? source.lastPathComponent
         guard name.hasSuffix(".dylib") || name.hasSuffix(".framework") || name.hasSuffix(".zip") else {
             throw LCTweakManagerError.unsupported(name)
         }
-        let dest = base.appendingPathComponent(name)
-        if fm.fileExists(atPath: dest.path) {
-            try fm.removeItem(at: dest)
-        }
 
-        if name.hasSuffix(".zip") {
-            // Framework uploaded as a zip: unpack to a temp dir and move the whole thing in
+        let zippedBody = name.hasSuffix(".zip") || (name.hasSuffix(".framework") && isZipFile(source))
+        if zippedBody {
             let tmp = fm.temporaryDirectory.appendingPathComponent("lc-tweak-\(UUID().uuidString)")
             try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
             let rc = extract(source.path, tmp.path, Progress(totalUnitCount: 1))
             guard rc == 0 else {
+                try? fm.removeItem(at: tmp)
                 throw LCTweakManagerError.unsupported("zip extraction failed: \(name)")
             }
             let inner = (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []
-            guard let fw = inner.first(where: { $0.hasSuffix(".framework") || $0.hasSuffix(".dylib") }) else {
+            guard let innerName = inner.first(where: { $0.hasSuffix(".framework") || $0.hasSuffix(".dylib") }) else {
+                try? fm.removeItem(at: tmp)
                 throw LCTweakManagerError.unsupported("no .dylib / .framework inside the zip")
             }
-            try fm.moveItem(at: tmp.appendingPathComponent(fw), to: dest)
+            let dest = base.appendingPathComponent(innerName)
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            try fm.moveItem(at: tmp.appendingPathComponent(innerName), to: dest)
             try? fm.removeItem(at: tmp)
-        } else if source.path != dest.path {
-            try fm.moveItem(at: source, to: dest)
+            name = innerName
+        } else {
+            let dest = base.appendingPathComponent(name)
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            if source.path != dest.path {
+                try fm.moveItem(at: source, to: dest)
+            }
         }
 
         // NOTE: the Add-On build does not patch the @executable_path/Frameworks rpath (LCParseMachO
@@ -159,8 +173,8 @@ enum LCTweakManager {
         LCRemoteLogStore.shared.append("tweak imported: \(name) into \(folder ?? "<root>")", src: "api")
         let summaries = try list(folder: folder)
         return summaries.first { $0.fileName == name || $0.name == name }
-            ?? LCTweakSummary(name: name, fileName: name, folder: folder ?? "", path: dest.path,
-                              isEnabled: true, isFolder: false,
+            ?? LCTweakSummary(name: name, fileName: name, folder: folder ?? "", path: base.appendingPathComponent(name).path,
+                              isEnabled: true, isFolder: name.hasSuffix(".framework"),
                               isFramework: name.hasSuffix(".framework"),
                               isTweak: name.hasSuffix(".dylib"))
     }
