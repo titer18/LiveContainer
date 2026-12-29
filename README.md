@@ -1,269 +1,69 @@
 <div align="center">
-   <img width="217" height="217" src="./screenshots/livecontainer_icon.png" alt="Logo">
+
+# LiveContainer · Remote Control Add-On
+
+**把 remote-control 的 8848 HTTP API + MCP 做成 LiveContainer 正式插件（Add-On）**  
+不改 LiveContainer IPA · 跟着官方 LC 升级 · 设置页开关 · Bearer Token 鉴权
+
+<img src="LCRemoteAddOn/docs/img/01-addons.png" width="265" alt="插件管理：外部插件 LCRemoteAddOn.dylib"> <img src="LCRemoteAddOn/docs/img/02-remote-control.png" width="265" alt="Remote Control 设置页：Running on :8848">
+
 </div>
-   
 
-<div align="center">
-  <h1><b>LiveContainer</b></h1>
-  <p><i>An app launcher that runs iOS apps without actually installing them! </i></p>
-</div>
-<h6 align="center">
+> 基于 [congyong/LiveContainer `remote-control`](https://github.com/congyong/LiveContainer/tree/remote-control)（上游 [PR #1746](https://github.com/LiveContainer/LiveContainer/pull/1746)）的 **Add-On 插件化** 版本：
+> 插件由两个 dylib 组成 —— 宿主侧 `LCRemoteAddOn.dylib`（`Tweaks/UIAddOns/`）+ guest 侧 `LCRemoteGuest.dylib`（`Tweaks/global/`）。
+> 在官方 LiveContainer（带 Add-On 机制的 nightly 20261227+，即 3.8.18-Release `main/527ea7e` 及以上）上直接安装。
 
-Crowdin Project: [![Crowdin](https://badges.crowdin.net/livecontainer/localized.svg)](https://crowdin.com/project/livecontainer) &nbsp;| &nbsp; Documentation:[livecontainer.github.io](https://livecontainer.github.io/docs/intro)
+## ⚡ 快速安装
 
-# LiveContainer
+1. **下载** → [Releases 最新版](https://github.com/titer18/LiveContainer/releases/latest)：`LCRemoteAddOn.dylib`、`LCRemoteGuest.dylib`
+2. **放进 LiveContainer 数据容器** `/var/mobile/Containers/Data/Application/<LC_DATA_UUID>/Documents/Tweaks/`：
+   - `UIAddOns/LCRemoteAddOn.dylib`
+   - `global/LCRemoteGuest.dylib`
+3. **完全退出并重开 LiveContainer** → `设置 → 插件管理 → 外部插件` 出现 `LCRemoteAddOn.dylib`
+4. **点它进入 Remote Control 设置页** → 打开 **Enable HTTP server** → Status 变 `Running on :8848`；下方 `TOKEN` 段点 **Copy token**
+5. **验证**：`curl http://<device-ip>:8848/api/v1/health` → `{"ok":true,"port":8848,"server":"LiveContainer-Remote/1",…}`
 
-- LiveContainer is an app launcher (not emulator or hypervisor) that allows you to run iOS apps inside it.
-- Allows you to install unlimited apps (3 app/10 app id free developer account limit does not apply here) with only one app & app id. You can also have multiple versions of an app installed with multiple data containers.
-- (Below iOS 26) When JIT is available, codesign is entirely bypassed, no need to sign your apps before installing. Otherwise, your app will be signed with the same certificate used by LiveContainer.
+> 📖 **图文详解（目录结构、SSH/Filza 命令、权限、MCP 配置、排错表）**：[`LCRemoteAddOn/README.md`](LCRemoteAddOn/README.md)
 
-> [!CAUTION]
-> **Important Notice Regarding Third-Party Builds of LiveContainer**
->
-> We have recently noticed the appearance of certain closed-source third-party builds of LiveContainer. Please be aware that all your apps are installed within LiveContainer, which means these third-party builds **have full access to your data, including sensitive information such as keychain items and login credentials**. 
-> 
-> Furthermore, please note that we do not provide any support for issues of these third-party builds.
+## 🧩 它能做什么
 
+| 领域 | 能力 |
+|---|---|
+| **App 管理** | 列表/详情/安装 IPA（上传或设备端 URL 下载 + job 轮询）/卸载/启动（multitask 窗口）/修改 AppInfo 开关/`replace=0` 同 bundleId 多份并存 |
+| **窗口与截图** | multitask 窗口 `scale` / `maximize` / PiP / `close`；宿主整屏截图；`/api/v1/windows` |
+| **UI 自动化** | 宿主：accessibility 树、`activate`、`tap`、`taps` 序列、tab 切换、文本输入；guest：`/api/v1/guest/*` 树/点击/截图/OCR（8850 sidecar） |
+| **Tweaks** | 列表/上传（`.dylib`、`.zip`、`.framework`、zip 体 framework）/启停（`.disabled`）/删除/新建文件夹/重签（与 UI sign 按钮同一流程） |
+| **日志 & 保活** | 宿主日志 `/api/v1/logs`；guest stdout/stderr `/api/v1/logs/guest`；keep-alive：`off / audio / screenAwake / audioAndScreen` |
+| **MCP** | 沿用 `tools/mcp/lc_mcp.py`（43 个工具，无需改动）：`LC_REMOTE_URL` + `LC_REMOTE_TOKEN` |
 
-# MCP / HTTP remote control (`remote-control` branch)
+## 📦 版本要求 / 已验证环境
 
-> **LiveContainer is an open-source project**: upstream is [LiveContainer/LiveContainer](https://github.com/LiveContainer/LiveContainer), licensed **AGPL-3.0**. This branch only adds a remote-control layer on top (HTTP API + MCP bridge); every change is released under the same AGPL-3.0, and this fork is not affiliated with upstream.
+- **LiveContainer nightly 2026-12-27+**（Add-On 机制，上游 `8bfc6d20` 起；稳定版 3.8.0 没有 AddOn，旧 fork 3.8.14 也没有）
+- arm64 · iOS 15+
+- 真机验证：**iPhone-79 / iOS 17.0.2 / Dopamine rootless / LiveContainer 3.8.18-Release (main/527ea7e)**
+- 插件是 ad-hoc 签名 dylib：越狱设备直接可用；非越狱 JIT-Less 需在 LC「模块/Tweaks」页用证书重签一次
 
-A bearer-authenticated HTTP server runs inside the app and exposes IPA install, app launch, multitask windows, UI taps, screenshots, tweak management and logs; a dependency-free MCP bridge lets agents such as Claude or Hermes drive the device.
+## ⚠️ 与 fork 内置 remote-control 版的差异
 
-```
-MCP client (Claude / Hermes / ...) --stdio--> tools/mcp/lc_mcp.py --HTTP + Bearer--> device :8848 (inside LiveContainer)
-```
+- App 列表每次请求实时扫描 `Applications`：API 所见即所得；**LC 自己的界面列表需重启**才显示新装/卸载的 app
+- 按 bundleId 定位的接口在 `replace=0` 有多份同 bundleId 副本时无法指定具体副本（命中扫描顺序里的一份）
+- `POST /api/v1/tweaks/sign`：与 UI sign 按钮同一套 `SecuritySigner` 流程；仅 `force` 默认 false（UI 固定 true，`?force=1` 等价）；无证书时 no-op
+- 不含原版 `runApp` 的 UI 专属逻辑（共享 app 转交、`isJITNeeded` 的 JIT 启动）；卸载不删 Keychain；导入 tweak 不做 rpath 补丁
+- 其余细节/限制：[`LCRemoteAddOn/README.md`](LCRemoteAddOn/README.md)
 
-> No third-party libraries on device; the MCP bridge is a single Python file (standard library only). Full reference: [docs/MCP.md](docs/MCP.md)
->
-> Guest apps run in their own process (LiveProcess), so a second server listens on `127.0.0.1:8850` inside it and the host proxies `/api/v1/guest/*` to it. That is what makes it possible to tap buttons **inside** the guest app and capture its own screen.
+## 🗂 仓库结构
 
-## Quick start
+| 路径 | 内容 |
+|---|---|
+| [`LCRemoteAddOn/`](LCRemoteAddOn/) | 插件源码（`Host/` Swift+ObjC、`Guest/` sidecar、`docs/img/` 截图、`build.sh`、图文安装文档） |
+| [`tools/mcp/lc_mcp.py`](tools/mcp/lc_mcp.py) | MCP 桥（remote-control 原版，未改） |
+| [`docs/MCP.md`](docs/MCP.md) | HTTP API / 43 个 MCP 工具文档（remote-control 原版） |
+| [`README.upstream.md`](README.upstream.md) | 原 LiveContainer README（保留） |
 
-1. Sideload the IPA built from this branch (unsigned; sign it with your own certificate). **Keep App Extensions when installing**, otherwise launching an app fails with `LiveProcess extension not found`.
-2. In the app: **Settings -> Remote Control** -> enable "Enable HTTP server" (default port 8848, "Silent audio" keep-alive recommended) and copy the **token**.
-3. Register the MCP bridge on the PC:
+**构建**：`cd LCRemoteAddOn && ./build.sh` → `dist/LCRemoteAddOn.dylib`、`dist/LCRemoteGuest.dylib`（Xcode 15.4 / Swift 5.10 实测）
 
-```json
-{
-  "mcpServers": {
-    "livecontainer": {
-      "command": "python3",
-      "args": ["/path/to/tools/mcp/lc_mcp.py"],
-      "env": {
-        "LC_REMOTE_URL": "http://<device-ip>:8848",
-        "LC_REMOTE_TOKEN": "<token from the settings page>"
-      }
-    }
-  }
-}
-```
+## 🔗 来源 / 许可
 
-## MCP tools (43)
-
-The remote-control API is also exposed as MCP tools through a single-file Python bridge
-([tools/mcp/lc_mcp.py](tools/mcp/lc_mcp.py), standard library only).
-
-| Group | Tools |
-| --- | --- |
-| Device / install / launch | `lc_health` `lc_apps` `lc_install_ipa` `lc_install_from_url` `lc_jobs` `lc_uninstall_app` `lc_launch_app` `lc_open_app` (= list then open) `lc_close_app` `lc_window_chrome` `lc_window_press` `lc_app_detail` `lc_app_config` `lc_inspect_macho` |
-| Tweaks (dylib / framework) | `lc_tweaks` `lc_tweak_import` `lc_tweak_toggle` `lc_tweak_sign` `lc_tweak_delete` `lc_tweak_folder` |
-| Multitask windows | `lc_windows` `lc_window_action` (scale / pip / maximize / close) |
-| UI automation (container) | `lc_ui_tree` `lc_ui_activate` `lc_ui_tap` `lc_ui_taps` (tap sequence) `lc_ui_tab` `lc_ui_text` `lc_screenshot` |
-| UI automation (inside the guest app) | `lc_guest_info` `lc_guest_tree` `lc_guest_activate` `lc_guest_taps` `lc_guest_text` `lc_guest_screenshot` `lc_guest_ocr` `lc_guest_ocr_history` `lc_guest_inspect` |
-| Logs | `lc_logs` `lc_log_push` (container) `lc_guest_logs` `lc_guest_logs_clear` (guest app + injected tweaks) |
-| Keep-alive | `lc_keepalive` (off / audio / screenAwake / audioAndScreen) |
-
-Every tool's parameters, response shape and curl equivalent are documented in [docs/MCP.md](docs/MCP.md).
-
-## Limitations
-
-- The server is only reachable while LiveContainer is in the foreground, or while silent-audio keep-alive is active (iOS suspends the process otherwise).
-- For debugging prefer `lc_open_app` / `lc_launch_app(..., multitask: true)`: launching without multitask hands the foreground to the guest app and the server briefly goes away.
-- Tweaks are only loaded after the device re-signs them; `lc_tweak_sign` returning `changedCount=0` means the certificate is unusable (wrong p12 password or expired).
-- `lc_guest_logs` covers stderr/stdout (NSLog / printf / Swift print); logs written through `os_log()` are not included.
-
-# Installation
-**LiveContainer comes with a standalone version and a version with built-in SideStore. [Please read the install guide here](https://livecontainer.github.io/docs/installation)**
-
-If you encounter any issue please [read our FAQ here](https://livecontainer.github.io/docs/faq)
-
-### Standalone 
-<table>
-<tr>
-<td>
-Stable
-</td>
-<td>
-<a href="https://stikstore.app/altdirect/?url=https://github.com/LiveContainer/LiveContainer/releases/download/1.0/apps.json&exclude=livecontainer" target="_blank">
-   <img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/AltSource_Blue.png" alt="Add AltSource" width="200"/>
-</a>
-</td>
-<td>
-<a href="https://github.com/LiveContainer/LiveContainer/releases/latest/download/LiveContainer.ipa" target="_blank">
-   <img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/Download_Blue.png" alt="Download .ipa" width="200"/>
-</a>
-</td>
-</tr>
-<tr>
-<td>
-Nightly
-</td>
-<td>
-<a href="https://stikstore.app/altdirect/?url=https://github.com/LiveContainer/LiveContainer/releases/download/nightly/apps_nightly.json&exclude=livecontainer" target="_blank">
-   <img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/AltSource_Blue.png" alt="Add AltSource" width="200"/>
-</a>
-</td>
-<td>
-<a href="https://github.com/LiveContainer/LiveContainer/releases/download/nightly/LiveContainer.ipa" target="_blank">
-   <img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/Download_Blue.png" alt="Download .ipa" width="200"/>
-</a>
-</td>
-</tr>
-</table>
-
-### LiveContainer+SideStore
-|Stable|Nightly|
-|:-:|:-:|
-|<a href="https://github.com/LiveContainer/LiveContainer/releases/latest/download/LiveContainer+SideStore.ipa" target="_blank"><img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/Download_Blue.png" alt="Download .ipa" width="200" /></a>|<a href="https://github.com/LiveContainer/LiveContainer/releases/download/nightly/LiveContainer+SideStore.ipa" target="_blank"><img src="https://raw.githubusercontent.com/StikStore/altdirect/refs/heads/main/assets/png/Download_Blue.png" alt="Download .ipa" width="200" /></a>|
-
-
-## Requirements
-
-- iOS/iPadOS 15+
-   + Multitasking requires iOS/iPadOS 16.0+
-- AltStore 2.0+ / SideStore 0.6.0+
-
-
-# Features & Guides
-
-### Installing Apps
-- Open LiveContainer, tap the plus icon in the upper right hand corner and select IPA files to install.
-- Choose the app you want to open in the next launch.
-- You can long-press the app to manage it.
-
-### [Add Apps to Home Screen](https://livecontainer.github.io/docs/guides/add-to-home-screen)
-
-### [Multiple LiveContainers](https://livecontainer.github.io/docs/guides/multiple-livecontainers)
-Using multiple LiveContainers allows you to run multiples different apps simultaneously, with *almost* seamless data transfer between the LiveContainers.
-
-### [Multitasking](https://livecontainer.github.io/docs/guides/multitask)
-You can now launch multiple apps simultaneously in in-app virtual windows. These windows can be resized, scaled, and even displayed using the native Picture-in-Picture (PiP) feature. On iPads, apps can run in native window mode, displaying each app in a separate system window. And if you wish, you can choose to run apps in multitasking mode by default in settings.
-
-To use multitasking, hold its banner and tap **"Multitask"**. You can also make Multitask the default launch mode in settings.
-
->[!Note]
->1. To use multitasking, ensure you select **"Keep App Extensions"** when installing via SideStore/AltStore.  
->2. If you want to enable JIT for multitasked apps, you’ll need a JIT enabler that supports attaching by PID. (StikDebug)
-
-### [JIT Support](https://livecontainer.github.io/docs/guides/jit-support)
-### [Installing external tweaks](https://livecontainer.github.io/docs/guides/tweaks)
-### [Multiple Containers/External Containers](https://livecontainer.github.io/docs/guides/containers-and-external-data)
-### [Hiding Apps](https://livecontainer.github.io/docs/guides/lock-app)
-
-### Fix File Picker & Local Notification
-Some apps may experience issues with their file pickers or not be able to apply for notification permission in LiveContainer. To resolve this, enable "Fix File Picker" & "Fix Local Notifications" accordingly in the app-specific settings.
-
-### "Open In App" Support
-- You can simply share a URL or a file to app simply by using iOS's native share sheet. In share sheet, select LiveContainer, and LiveContainer will ask you which app you'd like to open that URL/file in.
-- What's more, you also can tap the link icon in the top-right corner of the "Apps" tab and input the URL. LiveContainer will detect the appropriate app and ask if you want to launch it.
-
-## Compatibility
-Unfortunately, not all apps work in LiveContainer, so we have a [compatibility list](https://github.com/LiveContainer/LiveContainer/labels/compatibility) to tell if there is apps that have issues. If they aren't on this list, then it's likely going run. However, if it doesn't work, please make an [issue](https://github.com/LiveContainer/LiveContainer/issues/new/choose) about it.
-
-## Building
-Open Xcode, edit `DEVELOPMENT_TEAM[config=Debug]` in `xcconfigs/Global.xcconfig` to your team id and compile.
-
-## Project structure
-### Main executable
-- Core of LiveContainer
-- Contains the logic of setting up guest environment and loading guest app.
-- If no app is selected, it loads LiveContainerSwiftUI.
-
-### LiveContainerSwiftUI
-- SwiftUI rewrite of LiveContainerUI (by @hugeBlack)
-- Language file `Localizable.xcstrings` is in here for multilingual support. To help us translate LiveContainer, please visit [our crowdin project](https://crowdin.com/project/livecontainer)
-
-### MultitaskSupport
-- Contains the implementation of multitasking feature.
-- Based on [FrontBoardAppLauncher](https://github.com/khanhduytran0/FrontBoardAppLauncher)
-
-### SideStore
-- Supporting code for SideStore's app refreshing integration
-
-### TweakLoader
-- A simple tweak injector, which loads CydiaSubstrate and loads tweaks.
-- Injected to every app you install in LiveContainer.
-
-### codesign
-- Uses Apple's Security.framework to sign apps and tweaks on-device.
-
-## How does it work?
-
-### Patching guest executable
-- Patch `__PAGEZERO` segment:
-  + Change `vmaddr` to `0xFFFFC000` (`0x100000000 - 0x4000`)
-  + Change `vmsize` to `0x4000`
-- Change `MH_EXECUTE` to `MH_DYLIB`.
-- Inject a load command to load `TweakLoader.dylib`
-
-### Patching `@executable_path`
-- Hook `dyld4::APIs::_NSGetExecutablePath`
-- Call `_NSGetExecutablePath`
-- Replace `config.process.mainExecutablePath`
-  - Calculate address of `config.process.mainExecutablePath` using `dyld4::APIs` instance (passed as first parameter)
-  - Use `builtin_vm_protect` or TPRO unlock to make it writable
-  - Replace the address with one we have control of
-- Put the original `dyld4::APIs::_NSGetExecutablePath` back
-
-> Old Method
->- Call `_NSGetExecutablePath` with an invalid buffer pointer input -> SIGSEGV
->- Do some [magic stuff](https://github.com/khanhduytran0/LiveContainer/blob/5ef1e6a/main.m#L74-L115) to overwrite the contents of executable_path.
-
-### Patching `NSBundle.mainBundle`
-- This property is overwritten with the guest app's bundle.
-
-### Bypassing Library Validation
-- JIT is optional to bypass codesigning. In JIT-less mode, all executables are signed so this does not apply.
-- Derived from [Restoring Dyld Memory Loading](https://blog.xpnsec.com/restoring-dyld-memory-loading)
-
-### dlopening the executable
-- Call `dlopen` with the guest app's executable
-- TweakLoader loads all tweaks in the selected folder
-- Find the entry point
-- Jump to the entry point
-- The guest app's entry point calls `UIApplicationMain` and start up like any other iOS apps.
-
-### Multi-Account support & Keychain Semi-Separation
-[128 keychain access groups](./entitlements.xml) are created and LiveContainer allocates them randomly to each container of the same app. So you can create 128 container with different keychain access groups.
-
-## Limitations
-- Entitlements from the guest app are not applied to the host app. This isn't a big deal since sideloaded apps requires only basic entitlements.
-- App Permissions are globally applied.
-- Guest app containers are not sandboxed. This means one guest app can access other guest apps' data.
-- App extensions aren't supported. they cannot be registered because: LiveContainer is sandboxed, SpringBoard doesn't know what apps are installed in LiveContainer, and they take up App ID.
-- Multitasking can be achieved by using multiple LiveContainer and the multitasking feature. However, while we were able to fix physical keyboard input issue on iPadOS (https://github.com/LiveContainer/LiveContainer/issues/524), iPhone Mirroring uses different checks which still broke it (https://github.com/LiveContainer/LiveContainer/issues/793).
-- Remote push notification will not work
-- Querying custom URL schemes might not work(?)
-
-## TODO
-- Use ChOma instead of custom MachO parser
-
-## License
-[GNU Affero General Public License v3.0](https://github.com/LiveContainer/LiveContainer/blob/main/LICENSE)
-
-## Credits
-- [xpn's blogpost: Restoring Dyld Memory Loading](https://blog.xpnsec.com/restoring-dyld-memory-loading)
-- [LinusHenze's CFastFind](https://github.com/pinauten/PatchfinderUtils/blob/master/Sources/CFastFind/CFastFind.c): [MIT license](https://github.com/pinauten/PatchfinderUtils/blob/master/LICENSE)
-- [litehook](https://github.com/opa334/litehook): [MIT license](https://github.com/opa334/litehook/blob/main/LICENSE)
-- @haxi0 & @m1337v for icon
-- @Vishram1123 for the initial shortcut implementation.
-- @hugeBlack for SwiftUI contribution
-- @Staubgeborener for automatic AltStore/SideStore source updater
-- @fkunn1326 for improved app hiding
-- @slds1 for dynamic color feature
-- @Vishram1123 for iOS 26+ JIT Script Support
-- @StephenDev0 for AltStore source support
-- @SideStore for P12 pasring code
-- @claration for original Security.framework signer implementation
+- [LiveContainer/LiveContainer](https://github.com/LiveContainer/LiveContainer)（AGPL-3.0）
+- [congyong/LiveContainer `remote-control`](https://github.com/congyong/LiveContainer/tree/remote-control) · 上游 [PR #1746](https://github.com/LiveContainer/LiveContainer/pull/1746)（已关闭未合并）
+- 本仓库的 `LCRemoteAddOn/` 为前两者的 Add-On 改造，沿用 AGPL-3.0
