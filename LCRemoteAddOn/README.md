@@ -43,8 +43,12 @@
 - **启动 app**：`POST /api/v1/apps/{id}/launch`、`/apps/open` 支持 multitask（`LCUtils.launchMultitaskGuestApp`）
   和普通模式（`LCSharedUtils.launchToGuestAppWithClassicMode:`）；不含原版 `runApp` 的 UI 专属逻辑
   （把已有 multitask 窗口提到前台、共享 app 转给另一个 LC scheme、`isJITNeeded` app 的 JIT 启动流程）。
-- **Tweak 重签**：`LCUtils.signTweaks` 是 Swift-only 导出符号，dylib 没法直接调。
-  `POST /api/v1/tweaks/sign` 保留路由但返回 `signed:false` + 说明；`Import Tweak` 不再自动重签，
+- **Tweak 重签**：已实现。`POST /api/v1/tweaks/sign` 复刻 `LCUtils.signTweaks` 的流程：遍历目录里的
+  `.dylib`/`.framework`，`force=false` 时先用 `LCRemoteCheckCodeSignature`（`Host/LCRemoteSignSupport.m`，
+  `fcntl F_ADDFILESIGS_RETURN/F_CHECK_LV`，同 `LCMachOUtils.checkCodeSignature`）跳过已有效签名的文件，
+  其余交给导出的 `SecuritySigner.signWithFileURLs:key:pass:completionHandler:`（key=`LCUtils.certificateData`，
+  pass=`LCSharedUtils.certificatePassword`），再报告 before/after cdhash。未配置证书时与 LC 自身行为一致：no-op，
+  返回 `signed:false, changedCount:0, error:"no certificate configured..."`。`Import Tweak` 仍不自动重签、
   也不做 `LCParseMachO` 的 rpath 补丁（在 LC → Tweaks 页签名/导入仍带这两步）。
 - **卸载** `keepData=false` 只删数据容器目录，不再删 Keychain 条目（`LCUtils.removeAppKeychain` 同因不可用）。
 - **guest 日志文件名**用 `guestAppInfo` 的 `relativeBundlePath`（拿不到 `selected`），目录与格式不变：
@@ -108,4 +112,16 @@ LCRemoteAddOn/
   `/api/v1/guest/ui/tree`（96-97 个元素）、`/api/v1/guest/screenshot`（600x900 JPEG）正常
 - [x] guest stdout/stderr 重定向到 `…/LiveContainer/RemoteControl/guest-logs/<container>_<pid>.log`，`/api/v1/logs/guest` 可列/可增量读
 - [x] `POST /api/v1/windows/{id}/scale|maximize|close` 生效，close 后 guest pid 退出、windows 清空
-- [ ] 未测：IPA 安装/卸载、`/api/v1/tweaks/sign`（已知不可用）、keep-alive 切模式、host `/api/v1/ui/*` 点击（只验证了 `/ui/tree`）
+- [x] tweak 管理：新建文件夹 `POST /api/v1/tweakfolders`、`POST /api/v1/tweaks` 上传 dylib、列表、PATCH 启/停用（改名 `.disabled`）、DELETE、删目录
+- [x] `POST /api/v1/tweaks/sign`（含 `force=1&folder=global`）：无证书 → `signed:false, changedCount:0, error:"no certificate configured..."`（no-op，与 LC 一致）
+- [x] `POST /api/v1/apps`（multipart 上传自建 6 KB 测试 IPA `com.hz.lcremote.selftest`）→ 201；`/api/v1/apps` 3 个；
+  `GET /api/v1/apps/{id}` 正常；`PATCH` classicMode/isJITNeeded/isLocked/tweakFolder 写入并回读一致，再改回
+- [x] `POST /api/v1/apps/open` 测试 app → `guestReady:true`，`/api/v1/guest/info` 返回该 bundleId，`/api/v1/guest/screenshot` 显示 "LCRemote SelfTest"；
+  detail `isAppRunning:true`、首次启动自动建容器（`dataUUID` 出现）、close 后 `isAppRunning:false`
+- [x] `DELETE /api/v1/apps/{id}?keepData=0` → 返回 removedDataFolders 并删除 bundle 与容器目录；`keepData=1` → 只删 bundle、容器保留（用后手动清理）
+- [x] `POST /api/v1/apps/from-url` → 202 job，`/api/v1/jobs/{id}` 轮询到 `status:"done"`（需先在弹窗点“允许”本地网络权限，否则 URLSession 等待挂起）
+- [x] `/api/v1/keepalive` 四种模式 off / audio / screenAwake / audioAndScreen：`audioPlaying` / `idleTimerDisabled` 与模式一致；非法 mode → 400
+- [x] host `/api/v1/ui/*`：`/ui/tree`；`/ui/tab {"name":"设置"}`；`/ui/activate`（label 插件管理 → LCRemoteAddOn.dylib → Remote Control 页）；
+  `/ui/tap` 点 Port 输入框获焦（SwiftUI Form 里的按钮是 CGDrawingView，坐标 tap 不命中，需用 activate——与原实现一致）；
+  `/ui/text` 追加文本；把端口 8848→8849→8848 并实测服务器在原端口重启；`/ui/taps` 两步序列（tap App tab + activate 设置 tab）均 `changed:true`
+- [ ] 未测：`/api/v1/tweaks/sign` 在**已导入证书**设备上的实际重签路径（本机无证书）；`/api/v1/apps` 用 `replace=0` 并存同 bundleId 多份；`.zip`/`.framework` 形式的 tweak 上传

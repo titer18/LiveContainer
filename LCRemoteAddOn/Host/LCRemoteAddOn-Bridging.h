@@ -50,7 +50,18 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified) {
 
 @interface LCUtils : NSObject
 + (void)launchMultitaskGuestApp:(NSString *)displayName completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler API_AVAILABLE(ios(16.0));
++ (NSData *)certificateData;
 @end
+
+// ---- SecuritySigner (LiveContainerSwiftUI/codesign/CodeSigner.h) ---------------------------------
+
+@interface SecuritySigner : NSObject
++ (NSProgress *)signWithFileURLs:(NSArray<NSURL *> *)fileURLs key:(nullable NSData *)key pass:(nullable NSString *)pass completionHandler:(void (^)(BOOL success, NSError * _Nullable error))completionHandler;
+@end
+
+// ---- LCRemoteSignSupport.m (kernel signature validity check, same as LCMachOUtils checkCodeSignature)
+
+extern bool LCRemoteCheckCodeSignature(const char *path);
 
 // ---- LCSharedUtils (LiveContainerShared.framework) ------------------------------------------------
 

@@ -282,18 +282,90 @@ enum LCTweakManager {
         return out.sorted()
     }
 
-    /// Tweak signing (ZSign) lives in LiveContainerSwiftUI (LCUtils.signTweaks, Swift-only symbol) and is not
-    /// reachable from the Add-On. Keep the route but report the limitation honestly instead of faking success.
+    /// Re-signs tweaks of a folder with LiveContainer's own SecuritySigner (the same engine as
+    /// LCUtils.signTweaks in the app): pass 1 walks the folder and selects .dylib / .framework
+    /// binaries that are invalid or when force=true; pass 2 calls SecuritySigner.sign(withFileURLs:key:pass:...)
+    /// with LCUtils.certificateData and the stored cert password, then reports before/after cdhashes.
+    /// With no certificate configured (password nil) this is a no-op, exactly like LCUtils.signTweaks.
     static func sign(folder: String?, force: Bool) async throws -> [String: Any] {
-        _ = try folderURL(folder)
-        LCRemoteLogStore.shared.append("tweak sign requested in Add-On build (not supported)", src: "api")
-        return [
+        let base = try folderURL(folder)
+        let before = try list(folder: folder).reduce(into: [String: String]()) { acc, item in
+            acc[item.fileName] = item.signature?.cdhash ?? ""
+        }
+
+        var result: [String: Any] = [
             "folder": folder ?? "",
             "force": force,
             "files": [],
             "changedCount": 0,
-            "signed": false,
-            "error": "tweak signing is not available from the Add-On; sign tweaks in LiveContainer -> Tweaks"
+            "signed": false
         ]
+        let pass = LCSharedUtils.certificatePassword() as String?
+        guard let pass, !pass.isEmpty else {
+            result["error"] = "no certificate configured: import a certificate in LiveContainer -> Settings -> Import Certificate first"
+            LCRemoteLogStore.shared.append("tweak sign: no certificate configured (no-op)", src: "api")
+            return result
+        }
+
+        let fm = FileManager.default
+        let urls = (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? []
+        var filesToSign: [URL] = []
+        for var fileURL in urls {
+            let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+            let type = attrs?[.type] as? FileAttributeType
+            let name = fileURL.lastPathComponent
+            let baseName = name.hasSuffix(disabledSuffix) ? String(name.dropLast(disabledSuffix.count)) : name
+            if type == .typeDirectory {
+                if !baseName.hasSuffix(".framework") { continue }
+                guard let fw = Bundle(url: fileURL), let exe = fw.executableURL else { continue }
+                fileURL = exe
+            } else if type == .typeRegular {
+                if !baseName.hasSuffix(".dylib") { continue }
+            } else {
+                continue
+            }
+            if !force, LCRemoteCheckCodeSignature(fileURL.path) { continue }
+            filesToSign.append(fileURL)
+        }
+
+        var signError: String?
+        if !filesToSign.isEmpty {
+            do {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                    _ = SecuritySigner.sign(withFileURLs: filesToSign, key: LCUtils.certificateData(), pass: pass) { success, error in
+                        if success {
+                            c.resume()
+                        } else if let error {
+                            c.resume(throwing: error)
+                        } else {
+                            c.resume()
+                        }
+                    }
+                }
+            } catch {
+                signError = error.localizedDescription
+            }
+        }
+
+        let after = try list(folder: folder)
+        var files: [[String: Any]] = []
+        var changed = 0
+        for item in after {
+            guard let sig = item.signature, sig.hasSignature else { continue }
+            let prev = before[item.fileName] ?? ""
+            let didChange = !prev.isEmpty && prev != sig.cdhash
+            if didChange { changed += 1 }
+            files.append(["name": item.fileName, "cdhash": sig.cdhash, "sigSize": sig.sigSize, "before": prev, "changed": didChange])
+        }
+        result["files"] = files
+        result["changedCount"] = changed
+        result["signed"] = changed > 0
+        result["certificatePasswordPresent"] = true
+        if let signError { result["error"] = signError }
+        if changed == 0 && signError == nil {
+            result["hint"] = #"No signature changed: either every tweak already had a valid signature (force=false skips them) or the certificate failed to load. Try {"force":true}."#
+        }
+        LCRemoteLogStore.shared.append("tweak sign folder=\(folder ?? "<root>") force=\(force) candidates=\(filesToSign.count) changed=\(changed)", src: "api")
+        return result
     }
 }

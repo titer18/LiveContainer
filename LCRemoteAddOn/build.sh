@@ -22,15 +22,18 @@ xcrun --sdk iphoneos swiftc \
   -emit-object -o "$BUILD/LCRemoteAddOn.o" \
   "$PROJECT_DIR"/Host/Sources/*.swift
 
-echo "== [2/5] Host ObjC entry (constructor) -> object"
+echo "== [2/5] Host ObjC entry (constructor) + sign-support -> objects"
 xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK_PATH" \
   -fobjc-arc -fmodules -O2 -I "$BUILD" \
   -c "$PROJECT_DIR/Host/LCRemoteAddOnMain.m" -o "$BUILD/LCRemoteAddOnMain.o"
+xcrun --sdk iphoneos clang -target arm64-apple-ios15.0 -isysroot "$SDK_PATH" \
+  -fobjc-arc -fmodules -O2 -I "$BUILD" \
+  -c "$PROJECT_DIR/Host/LCRemoteSignSupport.m" -o "$BUILD/LCRemoteSignSupport.o"
 
 echo "== [3/5] Link host dylib"
 xcrun --sdk iphoneos swiftc -target arm64-apple-ios15.0 -sdk "$SDK_PATH" -emit-library \
   -o "$BUILD/LCRemoteAddOn.dylib" \
-  "$BUILD/LCRemoteAddOn.o" "$BUILD/LCRemoteAddOnMain.o" \
+  "$BUILD/LCRemoteAddOn.o" "$BUILD/LCRemoteAddOnMain.o" "$BUILD/LCRemoteSignSupport.o" \
   -framework Foundation -framework UIKit -framework SwiftUI -framework Network \
   -framework AVFoundation -framework Security -framework CryptoKit \
   -Xlinker -undefined -Xlinker dynamic_lookup \
