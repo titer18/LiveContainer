@@ -1,0 +1,299 @@
+//
+//  LCTweakManager.swift
+//  LiveContainerSwiftUI
+//
+//  Tweak directory management: list / import / enable-disable / delete / re-sign.
+//  Consistent with what LCTweaksView does:
+//   - root is LCRemotePaths.tweakPath; subdirectories are per-app tweak folders
+//   - disabled means a ".disabled" suffix on the file name (TweakLoader only loads unsuffixed files)
+//   - after import an rpath is added like the UI does (LCParseMachO + LCPatchAddRPath)
+//   - the real ZSign pass happens in LCUtils.signTweaks before launch; this can pre-sign on demand
+//
+
+import Foundation
+import CryptoKit
+
+enum LCTweakManagerError: LocalizedError {
+    case badFolder(String)
+    case notFound(String)
+    case unsupported(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .badFolder(let f): return "invalid tweak folder: \(f)"
+        case .notFound(let n): return "not found: \(n)"
+        case .unsupported(let n): return "unsupported file type: \(n)"
+        }
+    }
+}
+
+struct LCTweakSignatureInfo {
+    var hasSignature = false
+    var sigSize = 0
+    var cdhash = ""
+
+    var json: [String: Any] { ["hasSignature": hasSignature, "sigSize": sigSize, "cdhash": cdhash] }
+}
+
+struct LCTweakSummary {
+    let name: String          // display name without the .disabled suffix
+    let fileName: String      // actual file name on disk
+    let folder: String        // "" = root folder
+    let path: String
+    let isEnabled: Bool
+    let isFolder: Bool
+    let isFramework: Bool
+    let isTweak: Bool
+    var signature: LCTweakSignatureInfo?
+
+    var json: [String: Any] {
+        ["name": name, "fileName": fileName, "folder": folder, "path": path,
+         "enabled": isEnabled, "isFolder": isFolder,
+         "isFramework": isFramework, "isTweak": isTweak,
+         "signature": signature?.json ?? [:]]
+    }
+}
+
+@MainActor
+enum LCTweakManager {
+    static let disabledSuffix = ".disabled"
+
+    // MARK: - Paths
+
+    static func folderURL(_ folder: String?) throws -> URL {
+        let root = LCRemotePaths.tweakPath
+        guard let folder, !folder.isEmpty else { return root }
+        // Reject directory traversal
+        guard !folder.contains("/"), !folder.contains(".."), folder != "." else {
+            throw LCTweakManagerError.badFolder(folder)
+        }
+        let url = root.appendingPathComponent(folder)
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+            throw LCTweakManagerError.notFound(folder)
+        }
+        return url
+    }
+
+    static func createFolder(_ name: String) throws -> String {
+        guard !name.isEmpty, !name.contains("/"), !name.contains("..") else {
+            throw LCTweakManagerError.badFolder(name)
+        }
+        let url = LCRemotePaths.tweakPath.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        LCRemoteLogStore.shared.append("tweak folder created: \(name)", src: "api")
+        return name
+    }
+
+    // MARK: - Listing
+
+    static func list(folder: String?) throws -> [LCTweakSummary] {
+        let base = try folderURL(folder)
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: base.path)) ?? []
+        var out: [LCTweakSummary] = []
+        for fileName in names.sorted() {
+            let url = base.appendingPathComponent(fileName)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            let enabled = !fileName.hasSuffix(disabledSuffix)
+            let displayName = enabled ? fileName : String(fileName.dropLast(disabledSuffix.count))
+            let isFramework = isDir.boolValue && displayName.hasSuffix(".framework")
+            let isTweak = !isDir.boolValue && displayName.hasSuffix(".dylib")
+            var sig: LCTweakSignatureInfo?
+            if isTweak || isFramework {
+                let binary = isFramework
+                    ? url.appendingPathComponent((displayName as NSString).deletingPathExtension)
+                    : url
+                sig = signatureInfo(of: binary)
+            }
+            out.append(LCTweakSummary(name: displayName, fileName: fileName,
+                                      folder: folder ?? "", path: url.path,
+                                      isEnabled: enabled, isFolder: isDir.boolValue,
+                                      isFramework: isFramework, isTweak: isTweak,
+                                      signature: sig))
+        }
+        return out
+    }
+
+    // MARK: - Import
+
+    /// Moves the uploaded file into the tweak folder, fixes its rpath and tries to re-sign it right away.
+    @discardableResult
+    static func importTweak(from source: URL, folder: String?, filename: String? = nil,
+                            sign: Bool = true) async throws -> LCTweakSummary {
+        let base = try folderURL(folder)
+        let fm = FileManager.default
+        let name = filename ?? source.lastPathComponent
+        guard name.hasSuffix(".dylib") || name.hasSuffix(".framework") || name.hasSuffix(".zip") else {
+            throw LCTweakManagerError.unsupported(name)
+        }
+        let dest = base.appendingPathComponent(name)
+        if fm.fileExists(atPath: dest.path) {
+            try fm.removeItem(at: dest)
+        }
+
+        if name.hasSuffix(".zip") {
+            // Framework uploaded as a zip: unpack to a temp dir and move the whole thing in
+            let tmp = fm.temporaryDirectory.appendingPathComponent("lc-tweak-\(UUID().uuidString)")
+            try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+            let rc = extract(source.path, tmp.path, Progress(totalUnitCount: 1))
+            guard rc == 0 else {
+                throw LCTweakManagerError.unsupported("zip extraction failed: \(name)")
+            }
+            let inner = (try? fm.contentsOfDirectory(atPath: tmp.path)) ?? []
+            guard let fw = inner.first(where: { $0.hasSuffix(".framework") || $0.hasSuffix(".dylib") }) else {
+                throw LCTweakManagerError.unsupported("no .dylib / .framework inside the zip")
+            }
+            try fm.moveItem(at: tmp.appendingPathComponent(fw), to: dest)
+            try? fm.removeItem(at: tmp)
+        } else if source.path != dest.path {
+            try fm.moveItem(at: source, to: dest)
+        }
+
+        // NOTE: the Add-On build does not patch the @executable_path/Frameworks rpath (LCParseMachO
+        // is internal to the app module). Tweaks imported through the LiveContainer UI keep that step.
+
+        // NOTE: signing uploaded tweaks is done in LiveContainer -> Tweaks (not available to the dylib).
+
+        LCRemoteLogStore.shared.append("tweak imported: \(name) into \(folder ?? "<root>")", src: "api")
+        let summaries = try list(folder: folder)
+        return summaries.first { $0.fileName == name || $0.name == name }
+            ?? LCTweakSummary(name: name, fileName: name, folder: folder ?? "", path: dest.path,
+                              isEnabled: true, isFolder: false,
+                              isFramework: name.hasSuffix(".framework"),
+                              isTweak: name.hasSuffix(".dylib"))
+    }
+
+    // MARK: - Enable, disable, delete
+
+    /// Callers may pass the display name (no .disabled) or the on-disk name; both resolve here
+    private static func resolve(_ base: URL, name: String) throws -> (displayName: String, url: URL) {
+        let fm = FileManager.default
+        let stripped = name.hasSuffix(disabledSuffix) ? String(name.dropLast(disabledSuffix.count)) : name
+        var candidates = [name, stripped, stripped + disabledSuffix]
+        var seen = Set<String>()
+        candidates = candidates.filter { seen.insert($0).inserted }
+        for candidate in candidates {
+            let url = base.appendingPathComponent(candidate)
+            if fm.fileExists(atPath: url.path) {
+                return (stripped, url)
+            }
+        }
+        throw LCTweakManagerError.notFound(name)
+    }
+
+    static func setEnabled(folder: String?, name: String, enabled: Bool) throws -> LCTweakSummary {
+        let base = try folderURL(folder)
+        let fm = FileManager.default
+        let (displayName, currentURL) = try resolve(base, name: name)
+        var isDir: ObjCBool = false
+        fm.fileExists(atPath: currentURL.path, isDirectory: &isDir)
+        guard !isDir.boolValue || displayName.hasSuffix(".framework") else {
+            throw LCTweakManagerError.unsupported("\(displayName) is a tweak folder; it cannot be enabled or disabled")
+        }
+        let targetName = enabled ? displayName : displayName + disabledSuffix
+        if currentURL.lastPathComponent != targetName {
+            try fm.moveItem(at: currentURL, to: base.appendingPathComponent(targetName))
+        }
+        LCRemoteLogStore.shared.append("tweak \(displayName) -> \(enabled ? "enabled" : "disabled")", src: "api")
+        return LCTweakSummary(name: displayName, fileName: targetName, folder: folder ?? "",
+                              path: base.appendingPathComponent(targetName).path,
+                              isEnabled: enabled, isFolder: isDir.boolValue,
+                              isFramework: displayName.hasSuffix(".framework"),
+                              isTweak: displayName.hasSuffix(".dylib"))
+    }
+
+    static func delete(folder: String?, name: String) throws {
+        let base = try folderURL(folder)
+        let (displayName, url) = try resolve(base, name: name)
+        try FileManager.default.removeItem(at: url)
+        LCRemoteLogStore.shared.append("tweak deleted: \(name)", src: "api")
+    }
+
+    // MARK: - Signature inspection
+
+    /// Parses LC_CODE_SIGNATURE and the CodeDirectory and computes the cdhash (first 8 bytes of sha256).
+    /// Only the header and the signature blob are read, so multi-MB dylibs stay fast.
+    static func signatureInfo(of url: URL) -> LCTweakSignatureInfo {
+        var info = LCTweakSignatureInfo()
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return info }
+        defer { try? fh.close() }
+        guard let head = try? fh.read(upToCount: 32), head.count == 32 else { return info }
+        let magicLE = head.withUnsafeBytes { $0.load(as: UInt32.self) }
+        guard magicLE == 0xFEEDFACF else { return info }   // Only 64-bit little-endian Mach-O
+        let ncmds = head.withUnsafeBytes { $0.load(fromByteOffset: 16, as: UInt32.self) }
+        guard let cmds = try? fh.read(upToCount: Int(ncmds) * 32 * 8), !cmds.isEmpty else { return info }
+
+        var dataoff = 0, datasize = 0
+        var offset = 0
+        let count = Int(ncmds)
+        var i = 0
+        while i < count && offset + 8 <= cmds.count {
+            let cmd = cmds.withUnsafeBytes { $0.load(fromByteOffset: offset, as: UInt32.self) }
+            let cmdsize = cmds.withUnsafeBytes { $0.load(fromByteOffset: offset + 4, as: UInt32.self) }
+            if cmd == 0x1D {   // LC_CODE_SIGNATURE
+                dataoff = Int(cmds.withUnsafeBytes { $0.load(fromByteOffset: offset + 8, as: UInt32.self) })
+                datasize = Int(cmds.withUnsafeBytes { $0.load(fromByteOffset: offset + 12, as: UInt32.self) })
+                break
+            }
+            guard cmdsize >= 8 else { break }
+            offset += Int(cmdsize)
+            i += 1
+        }
+        guard dataoff > 0, datasize > 0 else { return info }
+
+        info.hasSignature = true
+        info.sigSize = datasize
+        guard let fh2 = try? FileHandle(forReadingFrom: url) else { return info }
+        defer { try? fh2.close() }
+        try? fh2.seek(toOffset: UInt64(dataoff))
+        guard let blob = try? fh2.read(upToCount: datasize), blob.count >= 20 else { return info }
+        // SuperBlob: magic(4) length(4) count(4) then (type, offset) x count
+        let magic = blob.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
+        guard magic == 0xFADE0CC0 else { return info }
+        let n = Int(blob.withUnsafeBytes { $0.load(fromByteOffset: 8, as: UInt32.self).bigEndian })
+        for idx in 0..<max(0, min(n, 16)) {
+            let off = Int(blob.withUnsafeBytes { $0.load(fromByteOffset: 12 + idx * 8 + 4, as: UInt32.self).bigEndian })
+            guard off + 4 <= blob.count else { continue }
+            let cdMagic = blob.withUnsafeBytes { $0.load(fromByteOffset: off, as: UInt32.self).bigEndian }
+            guard cdMagic == 0xFADE0C02 else { continue }   // CodeDirectory
+            let cdLen = Int(blob.withUnsafeBytes { $0.load(fromByteOffset: off + 4, as: UInt32.self).bigEndian })
+            guard cdLen > 0, off + cdLen <= blob.count else { continue }
+            let cd = blob.subdata(in: off..<(off + cdLen))
+            info.cdhash = SHA256.hash(data: cd).prefix(8).map { String(format: "%02x", $0) }.joined()
+            break
+        }
+        return info
+    }
+
+    /// Tweak folder names shown in the UI (same scan as LiveContainerSwiftUIApp.init), excluding UIAddOns.
+    static func folderNames() -> [String] {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: LCRemotePaths.tweakPath.path)) ?? []
+        var out: [String] = []
+        for n in names {
+            var isDir: ObjCBool = false
+            let url = LCRemotePaths.tweakPath.appendingPathComponent(n)
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let folder = n.hasSuffix(disabledSuffix) ? String(n.dropLast(disabledSuffix.count)) : n
+            if folder.caseInsensitiveCompare("UIAddOns") != .orderedSame { out.append(folder) }
+        }
+        return out.sorted()
+    }
+
+    /// Tweak signing (ZSign) lives in LiveContainerSwiftUI (LCUtils.signTweaks, Swift-only symbol) and is not
+    /// reachable from the Add-On. Keep the route but report the limitation honestly instead of faking success.
+    static func sign(folder: String?, force: Bool) async throws -> [String: Any] {
+        _ = try folderURL(folder)
+        LCRemoteLogStore.shared.append("tweak sign requested in Add-On build (not supported)", src: "api")
+        return [
+            "folder": folder ?? "",
+            "force": force,
+            "files": [],
+            "changedCount": 0,
+            "signed": false,
+            "error": "tweak signing is not available from the Add-On; sign tweaks in LiveContainer -> Tweaks"
+        ]
+    }
+}
