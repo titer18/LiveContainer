@@ -344,6 +344,11 @@ enum LCTweakManager {
 
         var signError: String?
         if !filesToSign.isEmpty {
+            // Same pre-pass as LCUtils.signTweaks: fix up fat binaries that carry an arm64e slice
+            // without CPU_SUBTYPE_LIB64 before handing them to SecuritySigner.
+            for fileURL in filesToSign {
+                LCPatchAppBundleFixupARM64eSlice(fileURL)
+            }
             do {
                 try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
                     _ = SecuritySigner.sign(withFileURLs: filesToSign, key: LCUtils.certificateData(), pass: pass) { success, error in

@@ -50,8 +50,10 @@
 - **Tweak 重签**：已实现。`POST /api/v1/tweaks/sign` 复刻 `LCUtils.signTweaks` 的流程：遍历目录里的
   `.dylib`/`.framework`，`force=false` 时先用 `LCRemoteCheckCodeSignature`（`Host/LCRemoteSignSupport.m`，
   `fcntl F_ADDFILESIGS_RETURN/F_CHECK_LV`，同 `LCMachOUtils.checkCodeSignature`）跳过已有效签名的文件，
-  其余交给导出的 `SecuritySigner.signWithFileURLs:key:pass:completionHandler:`（key=`LCUtils.certificateData`，
-  pass=`LCSharedUtils.certificatePassword`），再报告 before/after cdhash。未配置证书时与 LC 自身行为一致：no-op，
+  并先对候选调用 `LCPatchAppBundleFixupARM64eSlice`（LiveContainerShared.framework 导出，`signTweaks` 同款 arm64e 预处理），
+  再交给导出的 `SecuritySigner.signWithFileURLs:key:pass:completionHandler:`（key=`LCUtils.certificateData`，
+  pass=`LCSharedUtils.certificatePassword`），最后报告 before/after cdhash。与 UI 右上角 sign 按钮唯一的语义差别：
+  按钮固定 `force:true`，本接口 `force` 默认 false（已有效签名跳过），传 `?force=1` 即完全等价。未配置证书时与 LC 自身行为一致：no-op，
   返回 `signed:false, changedCount:0, error:"no certificate configured..."`。`Import Tweak` 仍不自动重签、
   也不做 `LCParseMachO` 的 rpath 补丁（在 LC → Tweaks 页签名/导入仍带这两步）。
 - **卸载** `keepData=false` 只删数据容器目录，不再删 Keychain 条目（`LCUtils.removeAppKeychain` 同因不可用）。

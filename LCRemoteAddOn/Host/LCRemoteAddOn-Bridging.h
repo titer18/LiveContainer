@@ -63,6 +63,10 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified) {
 
 extern bool LCRemoteCheckCodeSignature(const char *path);
 
+// ---- LCMachOUtils (LiveContainerShared.framework): fat-binary arm64e slice fixup used by signTweaks
+
+extern void LCPatchAppBundleFixupARM64eSlice(NSURL *bundleURL);
+
 // ---- LCSharedUtils (LiveContainerShared.framework) ------------------------------------------------
 
 @interface LCSharedUtils : NSObject
